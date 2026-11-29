@@ -57,9 +57,16 @@ test.each(['CONCLUIDO', 'CANCELADO'])('bloqueia toda edição após %s', async s
   const r = await update({ comentario: 'Alteração', ids_documentacoes: [] });
   expect(r.status).toHaveBeenCalledWith(409); expect(prisma.cHAMADOS.update).not.toHaveBeenCalled(); expect(prisma.cHAMADOS_DOCUMENTACOES.deleteMany).not.toHaveBeenCalled();
 });
-test('prioridade preserva prazos existentes', async () => {
-  const prazo = new Date('2026-09-25T12:00:00Z'); row.prazo_resolucao_em = prazo;
-  await update({ prioridade: 'CRITICA' }); expect(row.prazo_resolucao_em).toBe(prazo);
+test('mudança de prioridade recalcula prazos a partir da abertura', async () => {
+  row.criado_em = new Date('2026-09-25T08:00:00Z'); row.prioridade = 'MEDIA';
+  row.prazo_resolucao_em = new Date('2026-09-26T08:00:00Z');
+  await update({ prioridade: 'CRITICA' });
+  expect(row.prazo_resolucao_em).toEqual(new Date('2026-09-25T12:00:00Z'));
+  expect(row.prazo_atendimento_em).toEqual(new Date('2026-09-25T08:15:00Z'));
+});
+test('mesma prioridade mantém prazos existentes', async () => {
+  const prazo = new Date('2026-09-25T12:00:00Z'); row.prioridade = 'ALTA'; row.prazo_resolucao_em = prazo;
+  await update({ prioridade: 'ALTA' }); expect(row.prazo_resolucao_em).toBe(prazo);
 });
 test('atualiza vários vínculos e permite limpar todos', async () => {
   prisma.dOCUMENTACOES.count.mockResolvedValueOnce(2).mockResolvedValueOnce(0);
@@ -80,6 +87,29 @@ test('transições exigem atendimento antes da espera e retomada antes de conclu
   expect(validarTransicaoStatus('ABERTO', 'AGUARDANDO_USUARIO')).toBe(false);
   expect(validarTransicaoStatus('AGUARDANDO_USUARIO', 'CONCLUIDO')).toBe(false);
   expect(validarTransicaoStatus('AGUARDANDO_USUARIO', 'EM_ANDAMENTO')).toBe(true);
+  // Voltar uma etapa é permitido enquanto o chamado não foi encerrado.
+  expect(validarTransicaoStatus('EM_ANDAMENTO', 'ABERTO')).toBe(true);
+  // Chamados concluídos ou cancelados podem ser reabertos.
+  expect(validarTransicaoStatus('CONCLUIDO', 'ABERTO')).toBe(true);
+  expect(validarTransicaoStatus('CONCLUIDO', 'EM_ANDAMENTO')).toBe(true);
+  expect(validarTransicaoStatus('CANCELADO', 'EM_ANDAMENTO')).toBe(true);
+  expect(validarTransicaoStatus('CONCLUIDO', 'CANCELADO')).toBe(false);
+});
+test('chamado concluído ou cancelado pode ser reaberto e perde as datas de encerramento', async () => {
+  for (const encerrada of ['CONCLUIDO', 'CANCELADO']) {
+    Object.assign(row, { status: encerrada, concluido_em: new Date(), cancelado_em: new Date() });
+    const r = await update({ status: 'EM_ANDAMENTO' });
+    expect(r.status).not.toHaveBeenCalled();
+    expect(row.status).toBe('EM_ANDAMENTO');
+    expect(row.concluido_em).toBeNull();
+    expect(row.cancelado_em).toBeNull();
+  }
+});
+test('chamado encerrado continua somente leitura enquanto não for reaberto', async () => {
+  Object.assign(row, { status: 'CONCLUIDO' });
+  const r = await update({ prioridade: 'ALTA' });
+  expect(r.status).toHaveBeenCalledWith(409);
+  expect(prisma.cHAMADOS.update).not.toHaveBeenCalled();
 });
 
 describe('confirmação do solicitante', () => {

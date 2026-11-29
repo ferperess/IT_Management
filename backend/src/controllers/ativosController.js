@@ -2,7 +2,10 @@ const { toId } = require('../utils/ids');
 const prisma = require('../prisma');
 const {
   STATUS_ATIVO_VALIDOS,
+  normalizarStatusAtivo,
   TIPOS_ATIVO_VALIDOS,
+  normalizarTipoAtivo,
+  MENSAGEM_TIPO_INVALIDO,
   validarDataPassada,
 } = require('../validators');
 
@@ -18,21 +21,35 @@ async function listar_ativos(req, res) {
 
 async function criar_ativo(req, res) {
   try {
-    const { nome, patrimonio, tipo, id_local, data_aquisicao, status } = req.body;
+    const { nome, patrimonio, tipo, id_local, data_aquisicao, status, sem_patrimonio, data_desconhecida } = req.body;
     if (patrimonio !== undefined && typeof patrimonio !== 'string') return res.status(400).json({ erro: 'Patrimônio deve ser um texto.' });
-    const statusNormalizado = status === 'EM_MANUTENCAO' ? 'MANUTENCAO' : status;
+    if ([sem_patrimonio, data_desconhecida].some(valor => valor !== undefined && typeof valor !== 'boolean')) {
+      return res.status(400).json({ erro: 'Os campos sem_patrimonio e data_desconhecida devem ser verdadeiro ou falso.' });
+    }
+    const semPatrimonio = sem_patrimonio === true;
+    const dataDesconhecida = data_desconhecida === true;
+    const statusNormalizado = normalizarStatusAtivo(status);
 
     if (!nome || !tipo || !id_local) {
       return res.status(400).json({ erro: 'Campos obrigatórios: nome, tipo, id_local.' });
     }
-    if (!patrimonio?.trim()) return res.status(400).json({ erro: 'Patrimônio é obrigatório.' });
-    const patrimonioNormalizado = patrimonio.trim();
-    const existente = await prisma.aTIVOS.findFirst({ where: { patrimonio: patrimonioNormalizado }, select: { nome: true, patrimonio: true } });
-    if (existente) return res.status(409).json({ erro: `Ativo ${existente.nome} já possui o patrimônio ${existente.patrimonio}` });
+    if (semPatrimonio && patrimonio?.trim()) return res.status(400).json({ erro: 'Remova o patrimônio ou desmarque "Não contém".' });
+    if (!semPatrimonio && !patrimonio?.trim()) return res.status(400).json({ erro: 'Informe o patrimônio ou marque "Não contém".' });
+    if (dataDesconhecida && data_aquisicao) return res.status(400).json({ erro: 'Remova a data de aquisição ou desmarque "Desconhecido".' });
+    // Sem patrimônio, o campo fica nulo (o índice único permite vários nulos) e a marca sem_patrimonio o distingue de "não informado".
+    const patrimonioNormalizado = semPatrimonio ? null : patrimonio.trim();
+    if (patrimonioNormalizado) {
+      const existente = await prisma.aTIVOS.findFirst({ where: { patrimonio: patrimonioNormalizado }, select: { nome: true, patrimonio: true } });
+      if (existente) return res.status(409).json({ erro: `Ativo ${existente.nome} já possui o patrimônio ${existente.patrimonio}` });
+    }
 
-    // Validação de tipo
-    if (!TIPOS_ATIVO_VALIDOS.includes(tipo)) {
-      return res.status(400).json({ erro: `Tipo inválido. Valores aceitos: ${TIPOS_ATIVO_VALIDOS.join(', ')}.` });
+    // Validação de tipo: aceita os tipos padrão e também novos tipos informados pelo administrador.
+    let tipoNormalizado = normalizarTipoAtivo(tipo);
+    if (!tipoNormalizado) return res.status(400).json({ erro: MENSAGEM_TIPO_INVALIDO });
+    if (!TIPOS_ATIVO_VALIDOS.includes(tipoNormalizado)) {
+      // Reaproveita a grafia de um tipo já cadastrado (sem diferenciar maiúsculas) para não duplicar tipos.
+      const existenteTipo = await prisma.aTIVOS.findFirst({ where: { tipo: { equals: tipoNormalizado, mode: 'insensitive' } }, select: { tipo: true } });
+      if (existenteTipo?.tipo) tipoNormalizado = existenteTipo.tipo;
     }
 
     // Validação de status
@@ -51,9 +68,11 @@ async function criar_ativo(req, res) {
       data: {
         nome,
         patrimonio: patrimonioNormalizado,
-        tipo,
+        sem_patrimonio: semPatrimonio,
+        tipo: tipoNormalizado,
         id_local: local.id,
         data_aquisicao: data_aquisicao ? new Date(data_aquisicao) : null,
+        data_desconhecida: dataDesconhecida,
         status: statusNormalizado || 'ATIVO',
       },
     });
@@ -63,7 +82,7 @@ async function criar_ativo(req, res) {
     if (err.code === 'P2002') {
       // Uma segunda requisição pode ter gravado o mesmo patrimônio após a consulta.
       try {
-        const existente = await prisma.aTIVOS.findFirst({ where: { patrimonio: req.body.patrimonio.trim() }, select: { nome: true, patrimonio: true } });
+        const existente = await prisma.aTIVOS.findFirst({ where: { patrimonio: req.body.patrimonio?.trim() }, select: { nome: true, patrimonio: true } });
         if (existente) return res.status(409).json({ erro: `Ativo ${existente.nome} já possui o patrimônio ${existente.patrimonio}` });
       } catch { /* Mantém o erro de conflito mesmo se a consulta falhar. */ }
       return res.status(409).json({ erro: 'Este patrimônio já foi cadastrado. Verifique o número informado.' });
@@ -83,7 +102,7 @@ async function atualizar_ativo(req, res) {
     if (!camposRecebidos.length) return res.status(400).json({ erro: 'Informe um status ou uma localização para atualizar.' });
 
     const { id_local, status } = req.body;
-    const statusNormalizado = status === 'EM_MANUTENCAO' ? 'MANUTENCAO' : status;
+    const statusNormalizado = normalizarStatusAtivo(status);
     if (statusNormalizado !== undefined && !STATUS_ATIVO_VALIDOS.includes(statusNormalizado)) {
       return res.status(400).json({ erro: `Status inválido. Valores aceitos: ${STATUS_ATIVO_VALIDOS.join(', ')}.` });
     }
@@ -94,7 +113,7 @@ async function atualizar_ativo(req, res) {
 
     const data = {};
     const eventos = [];
-    const statusAtual = atual.status === 'EM_MANUTENCAO' ? 'MANUTENCAO' : atual.status;
+    const statusAtual = normalizarStatusAtivo(atual.status);
     if (statusNormalizado !== undefined && statusNormalizado !== statusAtual) {
       data.status = statusNormalizado;
       eventos.push(`Status alterado de ${statusAtual} para ${statusNormalizado}.`);
@@ -165,7 +184,7 @@ async function remover_ativo(req, res) {
         erro: `Ativo não pode ser removido pois está vinculado ao chamado #${chamado.id} que ainda está em aberto.`,
       });
     }
-    if (chamado || documentacao) return res.status(409).json({ erro: 'Ativo possui vínculos históricos e não pode ser removido. Altere o status para Inativo/Baixado.' });
+    if (chamado || documentacao) return res.status(409).json({ erro: 'Ativo possui vínculos históricos e não pode ser removido. Altere o status para Baixa ou Inutilizado.' });
 
     await prisma.aTIVOS.delete({ where: { id } });
     res.json({ mensagem: 'Ativo removido.' });

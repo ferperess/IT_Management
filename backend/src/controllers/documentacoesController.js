@@ -28,6 +28,10 @@ function arquivoCorrespondeAoMime(file) {
       return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     case 'image/png':
       return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case 'video/mp4':
+      return buffer.length > 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'video/webm':
+      return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
     case 'application/msword':
       return buffer.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
     case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
@@ -83,8 +87,8 @@ function dadosDocumento(req, novo) {
   }
   if (req.body.id_chamado !== undefined || req.body.ids_chamados !== undefined) throw falha(400, 'Vincule documentações pela tela do chamado.');
   if (req.file) {
-    const allowed = ['application/pdf', 'image/jpeg', 'image/png', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
-    if (!allowed.includes(req.file.mimetype)) throw falha(400, 'Tipo de arquivo não permitido (PDF, JPG, PNG ou DOC/DOCX).');
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png', 'video/mp4', 'video/webm', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+    if (!allowed.includes(req.file.mimetype)) throw falha(400, 'Tipo de arquivo não permitido (PDF, JPG, PNG, MP4, WEBM ou DOC/DOCX).');
     if (!arquivoCorrespondeAoMime(req.file)) throw falha(400, 'O conteúdo do arquivo não corresponde ao tipo informado.');
     data.arquivo_nome = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
     data.arquivo_mime = req.file.mimetype;

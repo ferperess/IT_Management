@@ -97,6 +97,40 @@ describe('ativosController: criar', () => {
     expect(res.status).toHaveBeenCalledWith(201);
   });
 
+  test('aceita um novo tipo de equipamento e padroniza espaços', async () => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 3, tipo: 'Projetor' });
+    const res = mockRes();
+    await criar({ body: { nome: 'Projetor Epson', tipo: '  Projetor ', patrimonio: '009', id_local: '1' } }, res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tipo: 'Projetor' }) });
+  });
+
+  test('reaproveita a grafia de um tipo novo já cadastrado', async () => {
+    prisma.aTIVOS.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ tipo: 'Projetor' });
+    prisma.aTIVOS.create.mockResolvedValue({ id: 4, tipo: 'Projetor' });
+    await criar({ body: { nome: 'Projetor 2', tipo: 'projetor', patrimonio: '010', id_local: '1' } }, mockRes());
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tipo: 'Projetor' }) });
+  });
+
+  test('converte o nome de um tipo padrão para o código', async () => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 5 });
+    await criar({ body: { nome: 'PC', tipo: 'Notebook', patrimonio: '011', id_local: '1' } }, mockRes());
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tipo: 'NOTEBOOK' }) });
+  });
+
+  test.each(['x', '<script>', 'a'.repeat(41)])('rejeita tipo inválido: %s', async tipo => {
+    const res = mockRes();
+    await criar({ body: { nome: 'Item', tipo, patrimonio: '012', id_local: '1' } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
+  });
+
+  test.each([['BAIXA', 'BAIXA'], ['INUTILIZADO', 'INUTILIZADO'], ['INATIVO', 'BAIXA']])('aceita o status %s e grava %s', async (enviado, gravado) => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 6 });
+    await criar({ body: { nome: 'Item', tipo: 'OUTRO', patrimonio: '013', id_local: '1', status: enviado } }, mockRes());
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ status: gravado }) });
+  });
+
   test('deve retornar 500 em erro de banco', async () => {
     prisma.aTIVOS.create.mockRejectedValue(new Error('DB error'));
     const req = { body: { nome: 'Notebook', tipo: 'COMPUTADOR', patrimonio: '001234', id_local: '1' } };
@@ -116,7 +150,7 @@ describe('validação de patrimônio', () => {
     const res = mockRes();
     await criar({ body: { ...body, patrimonio } }, res);
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ erro: 'Patrimônio é obrigatório.' });
+    expect(res.json).toHaveBeenCalledWith({ erro: 'Informe o patrimônio ou marque "Não contém".' });
     expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
   });
   test('informa nome do ativo que já possui o patrimônio e não grava', async () => {
@@ -238,6 +272,56 @@ describe('patrimônio separado do nome', () => {
   test('rejeita patrimônio numérico para evitar perda de zeros', async () => {
     const res = mockRes();
     await criar({ body: { nome: 'Notebook', patrimonio: 123, tipo: 'NOTEBOOK', id_local: '1' } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('"Não contém" e "Desconhecido"', () => {
+  beforeEach(() => jest.clearAllMocks());
+  const base = { nome: 'Projetor antigo', tipo: 'OUTRO', id_local: '1' };
+
+  test('cadastra sem patrimônio: grava nulo, marca sem_patrimonio e não consulta duplicidade', async () => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 5n });
+    const res = mockRes();
+    await criar({ body: { ...base, sem_patrimonio: true, patrimonio: '' } }, res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(prisma.aTIVOS.findFirst).not.toHaveBeenCalled(); // tipo padrão e sem patrimônio: nada a conferir
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ patrimonio: null, sem_patrimonio: true }) });
+  });
+
+  test('permite vários ativos sem patrimônio', async () => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 6n });
+    await criar({ body: { ...base, sem_patrimonio: true } }, mockRes());
+    await criar({ body: { ...base, nome: 'Outro item', sem_patrimonio: true } }, mockRes());
+    expect(prisma.aTIVOS.create).toHaveBeenCalledTimes(2);
+  });
+
+  test('rejeita patrimônio preenchido junto com "Não contém"', async () => {
+    const res = mockRes();
+    await criar({ body: { ...base, sem_patrimonio: true, patrimonio: '001234' } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
+  });
+
+  test('cadastra com data desconhecida: grava data nula e marca data_desconhecida', async () => {
+    prisma.aTIVOS.create.mockResolvedValue({ id: 7n });
+    const res = mockRes();
+    await criar({ body: { ...base, patrimonio: '777', data_desconhecida: true } }, res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(prisma.aTIVOS.create).toHaveBeenCalledWith({ data: expect.objectContaining({ data_aquisicao: null, data_desconhecida: true, sem_patrimonio: false }) });
+  });
+
+  test('rejeita data informada junto com "Desconhecido"', async () => {
+    const res = mockRes();
+    await criar({ body: { ...base, patrimonio: '778', data_aquisicao: '2020-01-01', data_desconhecida: true } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
+  });
+
+  test.each(['true', 1, null])('rejeita marca que não seja booleana: %p', async valor => {
+    const res = mockRes();
+    await criar({ body: { ...base, patrimonio: '779', sem_patrimonio: valor } }, res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(prisma.aTIVOS.create).not.toHaveBeenCalled();
   });
