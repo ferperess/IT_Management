@@ -8,6 +8,7 @@ const {
   PRIORIDADES_VALIDAS,
   CATEGORIAS_VALIDAS,
   validarTransicaoStatus,
+  normalizarStatusAtivo,
 } = require('../validators');
 
 const include = {
@@ -156,7 +157,9 @@ async function atualizar_chamado(req, res) {
     const updated = await escrever(async tx => {
       const chamado = await tx.cHAMADOS.findUnique({ where: { id }, include });
       if (!chamado) throw falha(404, 'Chamado não encontrado.');
-      if (encerrado(chamado.status)) throw falha(409, 'Chamados concluídos ou cancelados são somente leitura e não podem ser alterados.');
+      // Chamado encerrado só aceita alteração se for para reabri-lo (mudando de status).
+      const reabrindo = encerrado(chamado.status) && !!status && status !== chamado.status;
+      if (encerrado(chamado.status) && !reabrindo) throw falha(409, 'Chamados concluídos ou cancelados só podem ser alterados para serem reabertos. Escolha uma nova etapa para reabrir o chamado.');
       if (status && (!STATUS_CHAMADO_VALIDOS.includes(status) || (status !== chamado.status && !validarTransicaoStatus(chamado.status, status)))) {
         throw falha(400, 'Transição de status inválida. Reabra os detalhes para conferir as etapas disponíveis.');
       }
@@ -187,7 +190,7 @@ async function atualizar_chamado(req, res) {
       if (mudouStatus) {
         const nomes = { ABERTO: 'Aberto', EM_ANDAMENTO: 'Em andamento', AGUARDANDO_USUARIO: 'Aguardando usuário', CONCLUIDO: 'Concluído', CANCELADO: 'Cancelado' };
         eventos.push(`Status alterado para ${nomes[status]}.`);
-        if (status === 'EM_ANDAMENTO' && chamado.status === 'ABERTO' && !chamado.atendimento_iniciado_em) data.atendimento_iniciado_em = agora;
+        if (status === 'EM_ANDAMENTO' && !chamado.atendimento_iniciado_em) data.atendimento_iniciado_em = agora;
         if (status === 'AGUARDANDO_USUARIO') {
           if (typeof motivo_espera !== 'string' || !motivo_espera.trim()) throw falha(400, 'Informe o motivo da espera pelo usuário.');
           await tx.pAUSAS_SLA_CHAMADOS.create({ data: { id_chamado: id, id_usuario_inicio: req.usuario.id, iniciado_em: agora, motivo: motivo_espera.trim() } });
@@ -199,6 +202,12 @@ async function atualizar_chamado(req, res) {
         }
         if (status === 'CONCLUIDO') data.concluido_em = agora;
         if (status === 'CANCELADO') data.cancelado_em = agora;
+        if (reabrindo) {
+          // Ao reabrir, limpa as datas de encerramento para o SLA voltar a contar normalmente.
+          data.concluido_em = null;
+          data.cancelado_em = null;
+          eventos.push('Chamado reaberto.');
+        }
       }
       if (mudouPrioridade) eventos.push(`Prioridade alterada de ${chamado.prioridade} para ${prioridade}. Prazos de SLA recalculados a partir da abertura do chamado.`);
       if (ids_documentacoes !== undefined) {
@@ -295,6 +304,56 @@ async function dashboard(req, res) {
   }
 }
 
+const FUSO_RELATORIOS = 'America/Sao_Paulo';
+const diaLocal = data => new Intl.DateTimeFormat('en-CA', { timeZone: FUSO_RELATORIOS }).format(new Date(data));
+
+// Chamados abertos e concluídos ao longo do tempo: por dia (até ~2 meses de intervalo) ou por mês.
+function montarSerie(chamados) {
+  const eventos = [];
+  for (const c of chamados) {
+    if (c.criado_em) eventos.push(['abertos', diaLocal(c.criado_em)]);
+    if (c.status === 'CONCLUIDO' && c.concluido_em) eventos.push(['concluidos', diaLocal(c.concluido_em)]);
+  }
+  if (!eventos.length) return { granularidade: 'dia', pontos: [] };
+  const dias = eventos.map(e => e[1]).sort();
+  const inicio = dias[0];
+  const fim = dias[dias.length - 1];
+  const granularidade = (Date.parse(fim) - Date.parse(inicio)) / 86400000 <= 62 ? 'dia' : 'mes';
+  const chave = dia => (granularidade === 'dia' ? dia : dia.slice(0, 7));
+  const mapa = new Map();
+  const cursor = new Date(`${inicio}T00:00:00Z`);
+  const limite = new Date(`${fim}T00:00:00Z`);
+  while (cursor <= limite) { // preenche os períodos sem movimento com zero
+    const k = chave(cursor.toISOString().slice(0, 10));
+    if (!mapa.has(k)) mapa.set(k, { chave: k, abertos: 0, concluidos: 0 });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  for (const [tipo, dia] of eventos) mapa.get(chave(dia))[tipo]++;
+  return { granularidade, pontos: [...mapa.values()] };
+}
+
+// Situação atual do parque de ativos (não depende do período escolhido).
+async function resumoAtivos() {
+  const [porStatusBruto, porTipoBruto, semPatrimonio, dataDesconhecida] = await Promise.all([
+    prisma.aTIVOS.groupBy({ by: ['status'], _count: { id: true } }),
+    prisma.aTIVOS.groupBy({ by: ['tipo'], _count: { id: true }, orderBy: { _count: { id: 'desc' } } }),
+    prisma.aTIVOS.count({ where: { sem_patrimonio: true } }),
+    prisma.aTIVOS.count({ where: { data_desconhecida: true } }),
+  ]);
+  const porStatus = new Map(); // junta os status antigos (INATIVO, EM_MANUTENCAO) nos atuais
+  for (const r of porStatusBruto) {
+    const status = normalizarStatusAtivo(r.status);
+    porStatus.set(status, (porStatus.get(status) || 0) + r._count.id);
+  }
+  return {
+    total: porTipoBruto.reduce((soma, r) => soma + r._count.id, 0),
+    porStatus: [...porStatus].map(([status, total]) => ({ status, total })),
+    porTipo: porTipoBruto.slice(0, 8).map(r => ({ tipo: r.tipo, total: r._count.id })),
+    semPatrimonio,
+    dataDesconhecida,
+  };
+}
+
 async function relatorios(req, res) {
   try {
     const { dataInicio, dataFim } = req.query;
@@ -378,12 +437,32 @@ async function relatorios(req, res) {
       tempo_medio_horas: Math.round((t.soma / t.total) * 10) / 10,
     })).sort((a, b) => a.tempo_medio_horas - b.tempo_medio_horas);
 
+    const porLocalBruto = await prisma.cHAMADOS.groupBy({
+      by: ['id_local'],
+      where,
+      _count: { id: true },
+      orderBy: { _count: { id: 'desc' } },
+      take: 8,
+    });
+    const locais = await prisma.lOCAIS.findMany({
+      where: { id: { in: porLocalBruto.map(r => r.id_local).filter(id => id != null) } },
+      select: { id: true, nome: true },
+    });
+    const porLocal = porLocalBruto.map(r => ({
+      local: r.id_local == null ? 'Sem local' : (locais.find(l => l.id === r.id_local)?.nome || '—'),
+      total: r._count.id,
+    }));
+
     const paraSla = await prisma.cHAMADOS.findMany({ where, select: { status: true, criado_em: true, prazo_atendimento_em: true, atendimento_iniciado_em: true, prazo_resolucao_em: true, concluido_em: true, cancelado_em: true, pausas_sla: true } });
     const sla = { cumpridos: 0, violados: 0, atrasados: 0, no_prazo: 0, pausados: 0, sem_prazo: 0, sem_registro: 0, cancelados: 0 };
     const chave = { CUMPRIDO: 'cumpridos', VIOLADO: 'violados', ATRASADO: 'atrasados', NO_PRAZO: 'no_prazo', PAUSADO: 'pausados', NAO_DEFINIDO: 'sem_prazo', SEM_REGISTRO: 'sem_registro', CANCELADO: 'cancelados' };
     for (const c of paraSla) sla[chave[calcularSla(c).resolucao.situacao]]++;
+    const ativosResumo = await resumoAtivos();
     res.json({
       sla,
+      serie: montarSerie(paraSla),
+      porLocal,
+      ativos: ativosResumo,
       periodo: { dataInicio: dataInicio || null, dataFim: dataFim || null },
       totalPeriodo,
       porCategoria: porCategoria.map(r => ({ categoria: r.categoria, total: r._count.id })),

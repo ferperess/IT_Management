@@ -87,6 +87,29 @@ test('transições exigem atendimento antes da espera e retomada antes de conclu
   expect(validarTransicaoStatus('ABERTO', 'AGUARDANDO_USUARIO')).toBe(false);
   expect(validarTransicaoStatus('AGUARDANDO_USUARIO', 'CONCLUIDO')).toBe(false);
   expect(validarTransicaoStatus('AGUARDANDO_USUARIO', 'EM_ANDAMENTO')).toBe(true);
+  // Voltar uma etapa é permitido enquanto o chamado não foi encerrado.
+  expect(validarTransicaoStatus('EM_ANDAMENTO', 'ABERTO')).toBe(true);
+  // Chamados concluídos ou cancelados podem ser reabertos.
+  expect(validarTransicaoStatus('CONCLUIDO', 'ABERTO')).toBe(true);
+  expect(validarTransicaoStatus('CONCLUIDO', 'EM_ANDAMENTO')).toBe(true);
+  expect(validarTransicaoStatus('CANCELADO', 'EM_ANDAMENTO')).toBe(true);
+  expect(validarTransicaoStatus('CONCLUIDO', 'CANCELADO')).toBe(false);
+});
+test('chamado concluído ou cancelado pode ser reaberto e perde as datas de encerramento', async () => {
+  for (const encerrada of ['CONCLUIDO', 'CANCELADO']) {
+    Object.assign(row, { status: encerrada, concluido_em: new Date(), cancelado_em: new Date() });
+    const r = await update({ status: 'EM_ANDAMENTO' });
+    expect(r.status).not.toHaveBeenCalled();
+    expect(row.status).toBe('EM_ANDAMENTO');
+    expect(row.concluido_em).toBeNull();
+    expect(row.cancelado_em).toBeNull();
+  }
+});
+test('chamado encerrado continua somente leitura enquanto não for reaberto', async () => {
+  Object.assign(row, { status: 'CONCLUIDO' });
+  const r = await update({ prioridade: 'ALTA' });
+  expect(r.status).toHaveBeenCalledWith(409);
+  expect(prisma.cHAMADOS.update).not.toHaveBeenCalled();
 });
 
 describe('confirmação do solicitante', () => {

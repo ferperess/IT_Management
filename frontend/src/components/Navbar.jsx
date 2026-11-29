@@ -32,9 +32,9 @@ export default function Navbar() {
 
   return (
     <header className="nav-header" onKeyDown={fecharComEscape}>
-      <NavLink to="/dashboard" className="nav-logo">
+      <NavLink to="/dashboard" className="nav-logo" title="SGTI — Sistema de Gestão de TI">
         <img src={logoSGTI} alt="" width="32" height="32" />
-        <span>Gestão de TI</span>
+        <span className="marca-sgti">SGTI</span>
       </NavLink>
       <button ref={menuBotao} type="button" className="nav-toggle" aria-label={menuAberto ? 'Fechar menu' : 'Abrir menu'} aria-expanded={menuAberto} aria-controls="navegacao-principal" onClick={() => setMenuAberto(aberto => !aberto)}>
         Menu

@@ -32,8 +32,8 @@ export default function Login() {
   return (
     <div className="login-wrapper">
       <div className="login-box">
-        <h1>Sistema de Gestão de TI</h1>
-        <p className="subtitle">Acesso restrito aos colaboradores</p>
+        <h1 className="marca-sgti">SGTI</h1>
+        <p className="subtitle">Sistema de Gestão da Tecnologia da Informação</p>
         {erro && <div className="alert alert-erro" role="alert">{erro}</div>}
         <form onSubmit={handleSubmit}>
           <div className="form-group">

@@ -10,6 +10,7 @@ export default function Usuarios() {
   const [carregandoLista, setCarregandoLista] = useState(true);
   const [erroLista, setErroLista] = useState('');
   const [busca, setBusca] = useState('');
+  const [ordem, setOrdem] = useState({ campo: '', dir: '' }); // campo: nome | email | perfil | status; dir: '' | 'asc' | 'desc'
   const [usuarioInativar, setUsuarioInativar] = useState(null);
   const [usuarioReativar, setUsuarioReativar] = useState(null);
   const cadastroBotao = useRef(null);
@@ -46,6 +47,18 @@ export default function Usuarios() {
   }
 
   const perfilLabel = { ADMIN: 'Admin', DIRECTOR: 'Director', USER: 'User' };
+  const valorOrdem = { nome: u => u.nome, email: u => u.email, perfil: u => perfilLabel[u.perfil] || u.perfil, status: u => u.status };
+  const usuariosOrdenados = ordem.dir
+    ? [...usuarios].sort((a, b) => (ordem.dir === 'asc' ? 1 : -1) * String(valorOrdem[ordem.campo](a)).localeCompare(String(valorOrdem[ordem.campo](b)), 'pt-BR') || a.nome.localeCompare(b.nome, 'pt-BR'))
+    : usuarios;
+  // Cada clique no cabeçalho alterna: crescente → decrescente → padrão.
+  const alternarOrdem = campo => setOrdem(o => o.campo !== campo || !o.dir ? { campo, dir: 'asc' } : o.dir === 'asc' ? { campo, dir: 'desc' } : { campo: '', dir: '' });
+  const dirDe = campo => ordem.campo === campo ? ordem.dir : '';
+  const cabecalhoOrdenavel = (campo, rotulo, titulo) => (
+    <th scope="col" aria-sort={dirDe(campo) === 'asc' ? 'ascending' : dirDe(campo) === 'desc' ? 'descending' : 'none'}>
+      <button type="button" className="th-ordenar" onClick={() => alternarOrdem(campo)} title={titulo}>{rotulo} <span aria-hidden="true">{dirDe(campo) === 'asc' ? '▲' : dirDe(campo) === 'desc' ? '▼' : '↕'}</span></button>
+    </th>
+  );
 
   return (
     <>
@@ -69,6 +82,12 @@ export default function Usuarios() {
               onKeyDown={e => e.key === 'Enter' && carregar(busca)}
             />
             <button className="btn btn-secondary" onClick={() => carregar(busca)}>Pesquisar</button>
+            <label className="sr-only" htmlFor="usuarios-ordem">Ordenar por tipo de usuário</label>
+            <select id="usuarios-ordem" className="form-control usuarios-ordem" value={dirDe('perfil')} onChange={e => setOrdem(e.target.value ? { campo: 'perfil', dir: e.target.value } : { campo: '', dir: '' })}>
+              <option value="">Ordenar por tipo: padrão</option>
+              <option value="asc">Tipo de usuário: crescente (A → Z)</option>
+              <option value="desc">Tipo de usuário: decrescente (Z → A)</option>
+            </select>
           </div>
           {carregandoLista ? <p className="list-feedback" role="status">Carregando usuários…</p> : erroLista ? (
             <div className="alert alert-erro" role="alert">{erroLista} <button type="button" className="btn btn-secondary btn-sm" onClick={() => carregar(busca)}>Tentar novamente</button></div>
@@ -76,11 +95,15 @@ export default function Usuarios() {
           <div className="table-scroll" role="region" aria-label="Tabela de usuários" tabIndex={0}><table className="cps-table cps-table-stack">
             <thead>
               <tr>
-                <th scope="col">Nome</th><th scope="col">E-mail</th><th scope="col">Perfil</th><th scope="col">Status</th><th scope="col">Ações</th>
+                {cabecalhoOrdenavel('nome', 'Nome', 'Ordenar por nome')}
+                {cabecalhoOrdenavel('email', 'E-mail', 'Ordenar por e-mail')}
+                {cabecalhoOrdenavel('perfil', 'Perfil', 'Ordenar por tipo de usuário')}
+                {cabecalhoOrdenavel('status', 'Status', 'Ordenar por status')}
+                <th scope="col">Ações</th>
               </tr>
             </thead>
             <tbody>
-              {usuarios.map(u => (
+              {usuariosOrdenados.map(u => (
                 <tr key={u.id}>
                   <td data-label="Nome">{u.nome}</td>
                   <td data-label="E-mail">{u.email}</td>

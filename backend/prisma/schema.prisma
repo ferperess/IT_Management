@@ -55,10 +55,12 @@ model ATIVOS {
   id             BigInt       @id @default(autoincrement())
   nome           String @db.VarChar
   patrimonio     String? @unique @db.VarChar
+  sem_patrimonio Boolean   @default(false) // true = equipamento sem número de patrimônio ("Não contém")
   tipo           String @db.VarChar
   id_local       BigInt?
   local          LOCAIS? @relation(fields: [id_local], references: [id], onDelete: NoAction, onUpdate: NoAction)
   data_aquisicao DateTime? @db.Timestamptz(6)
+  data_desconhecida Boolean @default(false) // true = data de aquisição não sabida ("Desconhecido")
   status         String    @default("ATIVO") @db.VarChar // ATIVO | MANUTENCAO | INATIVO
   criado_em      DateTime  @default(now()) @db.Timestamptz(6)
 

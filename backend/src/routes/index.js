@@ -39,6 +39,7 @@ router.patch('/usuarios/:id/reativar', autenticar, apenasAdmin, usuariosCtrl.rea
 router.get('/ativos', autenticar, apenasAdminOuDirector, ativosCtrl.listar);
 router.get('/ativos/:id/historico', autenticar, apenasAdminOuDirector, ativosCtrl.historico);
 router.get('/locais', autenticar, locaisCtrl.listar);
+router.post('/locais', autenticar, apenasAdmin, locaisCtrl.criar);
 router.post('/ativos', autenticar, apenasAdmin, ativosCtrl.criar);
 router.put('/ativos/:id', autenticar, apenasAdmin, ativosCtrl.atualizar);
 router.delete('/ativos/:id', autenticar, apenasAdmin, ativosCtrl.remover);

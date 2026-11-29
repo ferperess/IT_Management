@@ -4,6 +4,7 @@ import Navbar from '../components/Navbar';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import usePageTitle from '../hooks/usePageTitle';
+import { GraficoBarras, GraficoRosca, GraficoSerie, BarraEmpilhada, formatarTempo } from '../components/Graficos';
 
 const categoriaLabel = {
   HARDWARE: 'Hardware', SOFTWARE: 'Software', REDE: 'Rede',
@@ -11,6 +12,14 @@ const categoriaLabel = {
 };
 const prioLabel = { BAIXA: 'Baixa', MEDIA: 'Média', ALTA: 'Alta', CRITICA: 'Crítica' };
 const statusLabel = { ABERTO: 'Aberto', EM_ANDAMENTO: 'Em Andamento', AGUARDANDO_USUARIO: 'Aguardando usuário', CONCLUIDO: 'Concluído', CANCELADO: 'Cancelado' };
+const statusCor = { ABERTO: '#b7791f', EM_ANDAMENTO: '#215c9c', AGUARDANDO_USUARIO: '#7c5cbf', CONCLUIDO: '#23643b', CANCELADO: '#8a94a3' };
+const prioCor = { BAIXA: '#23643b', MEDIA: '#215c9c', ALTA: '#c2670a', CRITICA: '#a31414' };
+const slaRotulo = { cumpridos: 'Concluídos no prazo', violados: 'Concluídos fora do prazo', atrasados: 'Pendentes atrasados', no_prazo: 'Pendentes no prazo', pausados: 'Pausados no prazo', sem_prazo: 'SLA não definido', sem_registro: 'Sem data de conclusão', cancelados: 'Cancelados (fora do indicador)' };
+const slaCor = { cumpridos: '#23643b', violados: '#a31414', atrasados: '#c2670a', no_prazo: '#215c9c', pausados: '#7c5cbf', sem_prazo: '#8a94a3', sem_registro: '#b9c2cf', cancelados: '#d3d9e1' };
+const ativoStatusLabel = { ATIVO: 'Ativo', MANUTENCAO: 'Em Manutenção', BAIXA: 'Baixa', INUTILIZADO: 'Inutilizado' };
+const ativoStatusCor = { ATIVO: '#23643b', MANUTENCAO: '#c2670a', BAIXA: '#8a94a3', INUTILIZADO: '#a31414' };
+const tipoAtivoLabel = { COMPUTADOR: 'Desktop / Computador', NOTEBOOK: 'Notebook', IMPRESSORA: 'Impressora', SERVIDOR: 'Servidor', REDE: 'Rede (Switch/Roteador)', MONITOR: 'Monitor', PERIFERICO: 'Periférico', OUTRO: 'Outro' };
+const totalDe = (lista, chave, valor) => lista.find(r => r[chave] === valor)?.total ?? 0;
 
 const hoje = new Date();
 const primeiroDiaMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString().split('T')[0];
@@ -127,6 +136,8 @@ export default function Dashboard() {
           <h2>Ações Rápidas</h2>
           <div className="btn-group">
             <button className="btn btn-primary" onClick={abrirFormularioChamado}>+ Abrir Novo Chamado</button>
+            <button className="btn btn-secondary" onClick={() => navigate('/chamados')}>Chamados</button>
+            {usuario?.perfil === 'ADMIN' && <button className="btn btn-secondary" onClick={() => navigate('/usuarios')}>Usuários</button>}
             <button className="btn btn-secondary" onClick={() => navigate('/ativos')}>Consultar Ativos</button>
             <button className="btn btn-secondary" onClick={() => navigate('/documentacao')}>Base de Conhecimento</button>
           </div>
@@ -171,62 +182,72 @@ export default function Dashboard() {
 
             {relatorios && (
               <>
-                <div className="report-total">
-                  <span>Chamados no período</span>
-                  <strong>{relatorios.totalPeriodo}</strong>
-                </div>
+                {(() => {
+                  const concluidos = totalDe(relatorios.porStatus, 'status', 'CONCLUIDO');
+                  const pendentes = ['ABERTO', 'EM_ANDAMENTO', 'AGUARDANDO_USUARIO'].reduce((soma, st) => soma + totalDe(relatorios.porStatus, 'status', st), 0);
+                  const sla = relatorios.sla || {};
+                  const baseSla = (sla.cumpridos ?? 0) + (sla.violados ?? 0);
+                  const total = relatorios.totalPeriodo;
+                  return (
+                    <div className="report-kpis">
+                      <div className="report-kpi"><span>Chamados no período</span><strong>{total}</strong></div>
+                      <div className="report-kpi"><span>Concluídos</span><strong>{concluidos}</strong><small>{total ? `${Math.round(concluidos / total * 100)}% do total` : 'Sem chamados'}</small></div>
+                      <div className="report-kpi"><span>Em aberto</span><strong>{pendentes}</strong><small>{sla.atrasados ? `${sla.atrasados} com SLA atrasado` : 'Nenhum com SLA atrasado'}</small></div>
+                      <div className="report-kpi"><span>SLA de resolução cumprido</span><strong>{baseSla ? `${Math.round(sla.cumpridos / baseSla * 100)}%` : '—'}</strong><small>{baseSla ? `${sla.cumpridos} de ${baseSla} concluídos` : 'Sem chamados concluídos com prazo'}</small></div>
+                    </div>
+                  );
+                })()}
 
-                <div className="report-breakdowns">
+                <section className="report-section report-section-wide">
+                  <h3>Chamados ao longo do tempo</h3>
+                  <p className="report-note">{relatorios.serie?.granularidade === 'mes' ? 'Agrupado por mês.' : 'Agrupado por dia.'} Concluídos são contados na data de conclusão.</p>
+                  <GraficoSerie pontos={relatorios.serie?.pontos || []} granularidade={relatorios.serie?.granularidade} vazio="Nenhum chamado no período." />
+                </section>
+
+                <div className="report-chart-grid">
                   <section className="report-section">
-                    <h3>Por categoria</h3>
-                    {relatorios.porCategoria.length === 0
-                      ? <p className="report-empty">Nenhum chamado no período.</p>
-                      : <table className="cps-table report-table"><thead><tr><th scope="col">Categoria</th><th scope="col">Chamados</th></tr></thead><tbody>
-                        {relatorios.porCategoria.map(r => <tr key={r.categoria}><td>{categoriaLabel[r.categoria] || r.categoria}</td><td>{r.total}</td></tr>)}
-                      </tbody></table>}
+                    <h3>Por status</h3>
+                    <GraficoRosca centro="chamados" vazio="Nenhum chamado no período." dados={relatorios.porStatus.map(r => ({ rotulo: statusLabel[r.status] || r.status, valor: r.total, cor: statusCor[r.status] || '#8a94a3' }))} />
                   </section>
                   <section className="report-section">
                     <h3>Por prioridade</h3>
-                    {relatorios.porPrioridade.length === 0
-                      ? <p className="report-empty">Nenhum chamado no período.</p>
-                      : <table className="cps-table report-table"><thead><tr><th scope="col">Prioridade</th><th scope="col">Chamados</th></tr></thead><tbody>
-                        {relatorios.porPrioridade.map(r => <tr key={r.prioridade}><td>{prioLabel[r.prioridade] || r.prioridade}</td><td>{r.total}</td></tr>)}
-                      </tbody></table>}
+                    <GraficoBarras vazio="Nenhum chamado no período." dados={['CRITICA', 'ALTA', 'MEDIA', 'BAIXA'].filter(p => totalDe(relatorios.porPrioridade, 'prioridade', p) > 0).map(p => ({ rotulo: prioLabel[p], valor: totalDe(relatorios.porPrioridade, 'prioridade', p), cor: prioCor[p] }))} />
                   </section>
                   <section className="report-section">
-                    <h3>Por status</h3>
-                    {relatorios.porStatus.length === 0
-                      ? <p className="report-empty">Nenhum chamado no período.</p>
-                      : <table className="cps-table report-table"><thead><tr><th scope="col">Status</th><th scope="col">Chamados</th></tr></thead><tbody>
-                        {relatorios.porStatus.map(r => <tr key={r.status}><td>{statusLabel[r.status] || r.status}</td><td>{r.total}</td></tr>)}
-                      </tbody></table>}
+                    <h3>Por categoria</h3>
+                    <GraficoBarras vazio="Nenhum chamado no período." dados={relatorios.porCategoria.map(r => ({ rotulo: categoriaLabel[r.categoria] || r.categoria, valor: r.total }))} />
                   </section>
                 </div>
 
-                {relatorios.sla && <section className="report-section report-sla">
+                <section className="report-section report-sla">
                   <h3>SLA de resolução no período</h3>
-                  <dl className="report-sla-grid">{Object.entries({ cumpridos: 'Concluídos no prazo', violados: 'Concluídos fora do prazo', atrasados: 'Pendentes atrasados', no_prazo: 'Pendentes no prazo', pausados: 'Pausados no prazo', sem_prazo: 'SLA não definido', sem_registro: 'Sem data de conclusão', cancelados: 'Cancelados (fora do indicador)' }).map(([k, label]) => <div key={k}><dt>{label}</dt><dd>{relatorios.sla[k] ?? 0}</dd></div>)}</dl>
-                </section>}
+                  <BarraEmpilhada vazio="Nenhum chamado no período." dados={Object.keys(slaRotulo).map(k => ({ rotulo: slaRotulo[k], valor: relatorios.sla?.[k] ?? 0, cor: slaCor[k] }))} />
+                </section>
 
-                <div className="reports-lower">
+                <div className="report-chart-grid">
+                  <section className="report-section">
+                    <h3>Chamados por localização</h3>
+                    <GraficoBarras cor="#2b7a78" vazio="Nenhum chamado no período." dados={(relatorios.porLocal || []).map(r => ({ rotulo: r.local, valor: r.total }))} />
+                  </section>
                   <section className="report-section">
                     <h3>Top 5 ativos com mais chamados</h3>
-                    {relatorios.rankingAtivos.length === 0
-                      ? <p className="report-empty">Nenhum chamado vinculado a ativo.</p>
-                      : <table className="cps-table report-table"><thead><tr><th scope="col">#</th><th scope="col">Ativo</th><th scope="col">Chamados</th></tr></thead><tbody>
-                        {relatorios.rankingAtivos.map((r, i) => <tr key={r.id}><td>{i + 1}</td><td>{r.nome} <span className="report-meta">({r.tipo})</span></td><td>{r.total_chamados}</td></tr>)}
-                      </tbody></table>}
+                    <GraficoBarras cor="#5b4b8a" vazio="Nenhum chamado vinculado a ativo." dados={relatorios.rankingAtivos.map(r => ({ rotulo: r.nome, extra: tipoAtivoLabel[r.tipo] || r.tipo, valor: r.total_chamados }))} />
                   </section>
                   <section className="report-section">
                     <h3>Tempo médio de resolução por técnico</h3>
                     <p className="report-note">Horas corridas entre abertura e conclusão, incluindo esperas. Chamados sem data de conclusão não entram na média.</p>
-                    {relatorios.tempoMedioPorTecnico.length === 0
-                      ? <p className="report-empty">Nenhum chamado concluído com técnico atribuído no período.</p>
-                      : <div className="table-scroll" role="region" aria-label="Tempo médio de resolução por técnico" tabIndex={0}><table className="cps-table report-table"><thead><tr><th scope="col">Técnico</th><th scope="col">Concluídos</th><th scope="col">Tempo médio</th></tr></thead><tbody>
-                        {relatorios.tempoMedioPorTecnico.map(t => <tr key={t.tecnico}><td>{t.tecnico}</td><td>{t.chamados_concluidos}</td><td>{t.tempo_medio_horas < 1 ? `${Math.round(t.tempo_medio_horas * 60)} min` : `${t.tempo_medio_horas} h`}</td></tr>)}
-                      </tbody></table></div>}
+                    <GraficoBarras vazio="Nenhum chamado concluído com técnico atribuído no período." formatar={formatarTempo} dados={relatorios.tempoMedioPorTecnico.map(t => ({ rotulo: t.tecnico, extra: `${t.chamados_concluidos} concluído(s)`, valor: t.tempo_medio_horas }))} />
                   </section>
                 </div>
+
+                {relatorios.ativos && <section className="report-section report-section-wide">
+                  <h3>Parque de ativos (situação atual)</h3>
+                  <p className="report-note">Não depende do período escolhido. {relatorios.ativos.semPatrimonio} sem patrimônio · {relatorios.ativos.dataDesconhecida} com data de aquisição desconhecida.</p>
+                  <div className="report-chart-grid">
+                    <GraficoRosca centro="ativos" vazio="Nenhum ativo cadastrado." dados={['ATIVO', 'MANUTENCAO', 'BAIXA', 'INUTILIZADO'].map(st => ({ rotulo: ativoStatusLabel[st], valor: totalDe(relatorios.ativos.porStatus, 'status', st), cor: ativoStatusCor[st] }))} />
+                    <GraficoBarras cor="#5b4b8a" vazio="Nenhum ativo cadastrado." dados={relatorios.ativos.porTipo.map(r => ({ rotulo: tipoAtivoLabel[r.tipo] || r.tipo, valor: r.total }))} />
+                  </div>
+                </section>}
               </>
             )}
 

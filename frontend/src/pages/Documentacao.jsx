@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
+import SelectComNovo from '../components/SelectComNovo';
+import LeitorMidia from '../components/LeitorMidia';
+import PainelFiltros, { CampoFiltro } from '../components/PainelFiltros';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import usePageTitle from '../hooks/usePageTitle';
 
 const formVazio = { titulo: '', descricao: '', link_externo: '', id_ativo: '', id_categoria: '' };
-const filtrosDocumentacaoVazios = { titulo: '', ativo: '', inicio: '', fim: '' };
+const filtrosDocumentacaoVazios = { busca: '', categoria: '', ativo: '', inicio: '', fim: '' };
 const tamanhoMaximoArquivo = 5 * 1024 * 1024;
 const normalizar = valor => String(valor ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -53,12 +56,12 @@ export default function Documentacao() {
   const [form, setForm] = useState(formVazio);
   const [arquivo, setArquivo] = useState(null);
   const [editandoId, setEditandoId] = useState(null);
-  const [lendoDoc, setLendoDoc] = useState(null);
   const [mostrarForm, setMostrarForm] = useState(false);
-  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
   const [erro, setErro] = useState('');
   const [sucesso, setSucesso] = useState('');
   const [baixando, setBaixando] = useState(null);
+  const [midiaAberta, setMidiaAberta] = useState(null); // documento cuja imagem/vídeo está aberto
+  const [alterandoCategoria, setAlterandoCategoria] = useState(null);
   const [documentoExcluir, setDocumentoExcluir] = useState(null);
   const [excluindo, setExcluindo] = useState(false);
   const [erroExclusao, setErroExclusao] = useState('');
@@ -81,7 +84,7 @@ export default function Documentacao() {
   const navigate = useNavigate();
   const cadastroDocumento = location.pathname === '/documentacao/cadastro';
   const edicaoDocumento = location.pathname === '/documentacao/edicao';
-  const ativosDisponiveis = ativos.filter(a => a.status !== 'INATIVO');
+  const ativosDisponiveis = ativos.filter(a => !['INATIVO', 'BAIXA', 'INUTILIZADO'].includes(a.status));
 
   usePageTitle('Documentação');
 
@@ -259,7 +262,7 @@ export default function Documentacao() {
     try {
       await api.delete(`/documentacoes/${documentoExcluir.id}`);
       setDocs(lista => lista.filter(doc => doc.id !== documentoExcluir.id));
-      setLendoDoc(atual => atual?.id === documentoExcluir.id ? null : atual);
+      setMidiaAberta(atual => atual?.id === documentoExcluir.id ? null : atual);
       setDocumentoExcluir(null);
     } catch (err) {
       setErroExclusao(err.response?.data?.erro || 'Não foi possível excluir o documento. Tente novamente.');
@@ -316,6 +319,13 @@ export default function Documentacao() {
     }
   }
 
+  // Criação rápida direto no menu da categoria: cadastra e já seleciona a nova categoria no formulário.
+  async function criarCategoriaRapido(nome) {
+    const { data } = await api.post('/categorias-doc', { nome });
+    setCategoriasAtivas(lista => [...lista.filter(c => String(c.id) !== String(data.id)), data].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')));
+    return String(data.id);
+  }
+
   async function inativarCategorias() {
     if (processandoCategoria || !categoriasSelecionadas.length) return;
     setProcessandoCategoria(true); setErroCategoria('');
@@ -338,19 +348,37 @@ export default function Documentacao() {
     return d ? new Date(d).toLocaleDateString('pt-BR') : '-';
   }
 
-  const linkExternoSeguro = lendoDoc ? validarLinkExterno(lendoDoc.link_externo) : '';
   const ativoDocumentoEditado = docs.find(doc => String(doc.id) === String(editandoId))?.ativo;
   const categoriaDocumentoEditada = docs.find(doc => String(doc.id) === String(editandoId))?.categoria;
   const periodoInvalido = filtros.inicio && filtros.fim && filtros.inicio > filtros.fim;
   const docsFiltrados = docs.filter(doc => {
     const registro = new Date(doc.criado_em);
     return !periodoInvalido
-      && (!filtros.titulo || normalizar(doc.titulo).includes(normalizar(filtros.titulo.trim())))
+      && (!filtros.categoria || (filtros.categoria === 'sem' ? !doc.id_categoria : String(doc.id_categoria) === filtros.categoria))
+      && (!filtros.busca.trim() || [doc.titulo, doc.ativo?.nome, doc.categoria?.nome].some(campo => normalizar(campo).includes(normalizar(filtros.busca.trim()))))
       && (!filtros.ativo || String(doc.id_ativo ?? doc.ativo?.id ?? '') === filtros.ativo)
       && (!filtros.inicio || registro >= new Date(`${filtros.inicio}T00:00:00`))
       && (!filtros.fim || registro <= new Date(`${filtros.fim}T23:59:59.999`));
   });
-  const haFiltros = Object.values(filtros).some(Boolean);
+  // Categorias do filtro: ativas + as que ainda têm documentos, e "Sem categoria" quando houver.
+  const categoriasFiltro = (() => {
+    const mapa = new Map();
+    categoriasAtivas.forEach(c => mapa.set(String(c.id), c.nome));
+    docs.forEach(d => { if (d.id_categoria && d.categoria) mapa.set(String(d.id_categoria), d.categoria.nome); });
+    return [...mapa].sort((x, y) => x[1].localeCompare(y[1], 'pt-BR'));
+  })();
+  async function alterarCategoria(doc, idCategoria) { // troca rápida de categoria na própria lista
+    if (alterandoCategoria) return;
+    setAlterandoCategoria(doc.id); setErro(''); setSucesso('');
+    try {
+      const fd = new FormData(); fd.append('id_categoria', idCategoria);
+      const { data } = await api.put(`/documentacoes/${doc.id}`, fd);
+      setDocs(lista => lista.map(x => x.id === data.id ? { ...x, ...data } : x));
+      setSucesso('Categoria alterada!');
+    } catch (err) { setErro(err.response?.data?.erro || 'Não foi possível alterar a categoria.'); }
+    finally { setAlterandoCategoria(null); }
+  }
+  const filtrosAtivos = Object.values(filtros).filter(v => v && String(v).trim()).length;
 
   return (
     <>
@@ -391,13 +419,13 @@ export default function Documentacao() {
                   )}
                   <div className="form-group">
                     <label htmlFor="documentacao-campo-4">Categoria</label>
-                    <select id="documentacao-campo-4" className="form-control" value={form.id_categoria} onChange={set('id_categoria')} required>
+                    <SelectComNovo id="documentacao-campo-4" value={form.id_categoria} onChange={v => setForm(f => ({ ...f, id_categoria: v }))} required rotuloNovo="Nova categoria…" placeholderNovo="Nome da nova categoria (ex: Manuais)" maxLength={100} onCriar={criarCategoriaRapido}>
                       <option value="">— Selecione —</option>
                       {categoriaDocumentoEditada && !categoriasAtivas.some(c => String(c.id) === String(categoriaDocumentoEditada.id)) && (
                         <option value={categoriaDocumentoEditada.id}>{categoriaDocumentoEditada.nome} (inativa)</option>
                       )}
                       {categoriasAtivas.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                    </select>
+                    </SelectComNovo>
                   </div>
                 </div>
                 <div className="form-row">
@@ -406,9 +434,9 @@ export default function Documentacao() {
                     <input id="documentacao-campo-5" type="url" className="form-control" placeholder="https://..." value={form.link_externo} onChange={set('link_externo')} />
                   </div>
                   <div className="form-group">
-                    <label htmlFor="documentacao-campo-6">Arquivo (PDF, DOC, DOCX, JPG ou PNG)</label>
-                    <input ref={arquivoInput} id="documentacao-campo-6" type="file" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" className="form-control" onChange={e => { setArquivo(e.target.files[0] || null); setErro(''); }} required={!editandoId} />
-                    <small className="document-help-text">Tamanho máximo do arquivo: 5 MB.</small>
+                    <label htmlFor="documentacao-campo-6">Arquivo (PDF, DOC, DOCX, JPG, PNG, MP4 ou WEBM)</label>
+                    <input ref={arquivoInput} id="documentacao-campo-6" type="file" accept=".pdf,.jpg,.jpeg,.png,.mp4,.webm,.doc,.docx" className="form-control" onChange={e => { setArquivo(e.target.files[0] || null); setErro(''); }} required={!editandoId} />
+                    <small className="document-help-text">Tamanho máximo do arquivo: 5 MB (para vídeo, use MP4 ou WEBM comprimido).</small>
                     {editandoId && <small className="document-help-text">Deixe em branco para manter o arquivo atual.</small>}
                   </div>
                 </div>
@@ -433,57 +461,65 @@ export default function Documentacao() {
               {podeEditar && (
                 <button type="button" className="btn btn-primary" onClick={() => { setSucesso(''); setCategoriaModal('menu'); }}>Categorias</button>
               )}
-              <button type="button" className="btn btn-primary" aria-expanded={filtrosAbertos} aria-controls="documentacao-filtros" onClick={() => setFiltrosAbertos(aberto => !aberto)}>
-                Filtro{haFiltros ? ` (${Object.values(filtros).filter(Boolean).length})` : ''}
-              </button>
             </div>
           </div>
-          <div id="documentacao-filtros" className="documentation-filter-panel" hidden={!filtrosAbertos}>
-            <div className="form-row documentation-filters">
-              <div className="form-group">
-                <label htmlFor="documentacao-filtro-titulo">Buscar por título</label>
-                <input id="documentacao-filtro-titulo" type="search" className="form-control" placeholder="Título do documento" value={filtros.titulo} onChange={mudarFiltro('titulo')} />
-              </div>
-              <div className="form-group">
-                <label htmlFor="documentacao-filtro-ativo">Ativo</label>
+          <PainelFiltros
+            id="documentacao-filtros"
+            ativos={filtrosAtivos}
+            descricaoExtras="período de registro"
+            onLimpar={() => setFiltros(filtrosDocumentacaoVazios)}
+            resultados={carregandoLista || erroLista ? '' : `${docsFiltrados.length} de ${docs.length} documentos`}
+            aviso={periodoInvalido && <div className="alert alert-erro" role="alert">A data final deve ser igual ou posterior à inicial.</div>}
+            principais={<>
+              <CampoFiltro id="documentacao-filtro-busca" label="Buscar documento"><input id="documentacao-filtro-busca" type="search" className="form-control" placeholder="Título, ativo relacionado ou categoria" value={filtros.busca} onChange={mudarFiltro('busca')} /></CampoFiltro>
+              <CampoFiltro id="documentacao-filtro-categoria" label="Categoria">
+                <select id="documentacao-filtro-categoria" className="form-control" value={filtros.categoria} onChange={mudarFiltro('categoria')}>
+                  <option value="">Todas</option>
+                  {categoriasFiltro.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
+                  <option value="sem">Sem categoria</option>
+                </select>
+              </CampoFiltro>
+              <CampoFiltro id="documentacao-filtro-ativo" label="Ativo">
                 <select id="documentacao-filtro-ativo" className="form-control" value={filtros.ativo} onChange={mudarFiltro('ativo')}>
                   <option value="">Todos</option>
                   {ativos.map(a => <option key={a.id} value={String(a.id)}>{a.nome}</option>)}
                 </select>
-              </div>
-              <div className="form-group">
-                <label htmlFor="documentacao-filtro-inicio">Registro a partir de</label>
-                <input id="documentacao-filtro-inicio" type="date" lang="pt-BR" className="form-control" value={filtros.inicio} max={filtros.fim || undefined} onChange={mudarFiltro('inicio')} />
-              </div>
-              <div className="form-group">
-                <label htmlFor="documentacao-filtro-fim">Registro até</label>
-                <input id="documentacao-filtro-fim" type="date" lang="pt-BR" className="form-control" value={filtros.fim} min={filtros.inicio || undefined} onChange={mudarFiltro('fim')} />
-              </div>
-            </div>
-            {periodoInvalido && <div className="alert alert-erro" role="alert">A data final deve ser igual ou posterior à inicial.</div>}
-          </div>
+              </CampoFiltro>
+            </>}
+            extras={<>
+              <CampoFiltro id="documentacao-filtro-inicio" label="Registro a partir de"><input id="documentacao-filtro-inicio" type="date" lang="pt-BR" className="form-control" value={filtros.inicio} max={filtros.fim || undefined} onChange={mudarFiltro('inicio')} /></CampoFiltro>
+              <CampoFiltro id="documentacao-filtro-fim" label="Registro até"><input id="documentacao-filtro-fim" type="date" lang="pt-BR" className="form-control" value={filtros.fim} min={filtros.inicio || undefined} onChange={mudarFiltro('fim')} /></CampoFiltro>
+            </>}
+          />
           {carregandoLista ? <p className="list-feedback" role="status">Carregando documentos…</p> : erroLista ? (
             <div className="alert alert-erro" role="alert">{erroLista} <button type="button" className="btn btn-secondary btn-sm" onClick={() => carregar()}>Tentar novamente</button></div>
           ) : (
           <>
-          <div className="document-results">
-            <p role="status">{docsFiltrados.length} de {docs.length} documentos</p>
-            {haFiltros && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFiltros(filtrosDocumentacaoVazios)}>Limpar filtros</button>}
-          </div>
-          <div className="table-scroll" role="region" aria-label="Tabela de documentos" tabIndex={0}><table className="cps-table cps-table-stack">
+          <div className="table-scroll" role="region" aria-label="Tabela de documentos"
+ tabIndex={0}><table className="cps-table cps-table-stack">
             <thead>
-              <tr><th scope="col">Título</th><th scope="col">Ativo Vinculado</th><th scope="col">Responsável</th><th scope="col">Data Registro</th><th scope="col">Ações</th></tr>
+              <tr><th scope="col">Título</th><th scope="col">Categoria</th><th scope="col">Ativo Vinculado</th><th scope="col">Responsável</th><th scope="col">Data Registro</th><th scope="col">Ações</th></tr>
             </thead>
             <tbody>
               {docsFiltrados.map(d => (
                 <tr key={d.id}>
-                  <td data-label="Título">{d.titulo}{d.categoria?.nome && <div style={{ marginTop: 4 }}><span className="badge badge-andamento">{d.categoria.nome}</span></div>}</td>
+                  <td data-label="Título">{d.titulo}</td>
+                  <td data-label="Categoria">
+                    {podeEditar && !d.bloqueado ? (
+                      <select className="form-control doc-categoria-select" aria-label={`Categoria de ${d.titulo}`} value={d.id_categoria ? String(d.id_categoria) : ''} disabled={alterandoCategoria === d.id}
+                        onChange={e => alterarCategoria(d, e.target.value)}>
+                        <option value="">— Sem categoria —</option>
+                        {d.categoria && !categoriasAtivas.some(c => String(c.id) === String(d.categoria.id)) && <option value={d.categoria.id}>{d.categoria.nome} (inativa)</option>}
+                        {categoriasAtivas.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                      </select>
+                    ) : d.categoria?.nome ? <span className="badge badge-andamento">{d.categoria.nome}</span> : <span className="document-empty-value">—</span>}
+                  </td>
                   <td data-label="Ativo Vinculado">{d.ativo ? d.ativo.nome : <span className="document-empty-value">—</span>}</td>
                   <td data-label="Responsável">{d.responsavel?.nome}</td>
                   <td data-label="Data Registro">{fmtData(d.criado_em)}</td>
                   <td data-label="Ações">
                     <div className="actions-bar">
-                      <button className="btn btn-secondary btn-sm" onClick={() => setLendoDoc(d)}>Ler</button>
+                      <button className="btn btn-secondary btn-sm" onClick={() => setMidiaAberta(d)}>Ver</button>
                       {d.arquivo_nome && (
                         <button
                           className="btn btn-secondary btn-sm"
@@ -514,9 +550,9 @@ export default function Documentacao() {
                 </tr>
               ))}
               {docs.length === 0 ? (
-                <tr><td colSpan={5} className="table-empty-state">Nenhum documento cadastrado.</td></tr>
+                <tr><td colSpan={6} className="table-empty-state">Nenhum documento cadastrado.</td></tr>
               ) : docsFiltrados.length === 0 && (
-                <tr><td colSpan={5} className="table-empty-state">Nenhum documento corresponde aos filtros.</td></tr>
+                <tr><td colSpan={6} className="table-empty-state">Nenhum documento corresponde aos filtros.</td></tr>
               )}
             </tbody>
           </table></div>
@@ -525,47 +561,9 @@ export default function Documentacao() {
         </div>
 
         {/* Leitura */}
-        {lendoDoc && (
-          <div className="card-box">
-            <div className="page-header">
-              <h2>{lendoDoc.titulo}</h2>
-              <button className="btn btn-secondary btn-sm" onClick={() => setLendoDoc(null)}>Fechar</button>
-            </div>
-            <p className="document-meta">
-              Por: {lendoDoc.responsavel?.nome} | {new Date(lendoDoc.criado_em).toLocaleDateString('pt-BR')}
-            </p>
-            {lendoDoc.ativo && (
-              <p style={{ marginBottom: 6 }}>
-                <strong>Ativo vinculado:</strong> {lendoDoc.ativo.nome}
-              </p>
-            )}
-            {lendoDoc.categoria && (
-              <p style={{ marginBottom: 6 }}>
-                <strong>Categoria:</strong> {lendoDoc.categoria.nome}
-              </p>
-            )}
-            {!!lendoDoc.chamados?.length && <div><strong>Chamados que usam este documento:</strong><ul className="document-linked-tickets">{lendoDoc.chamados.map(c => <li key={c.id}>#{c.id} — {c.titulo}</li>)}</ul></div>}
-            {lendoDoc.descricao && <p style={{ marginBottom: 10, marginTop: 10 }}>{lendoDoc.descricao}</p>}
-            {linkExternoSeguro && (
-              <p><a href={linkExternoSeguro} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--cps-vermelho)' }}>
-                🔗 {lendoDoc.link_externo}
-              </a></p>
-            )}
-            {lendoDoc.arquivo_nome && (
-              <button
-                type="button"
-                className="btn btn-secondary document-download-button"
-                style={{ marginTop: 10 }}
-                onClick={() => baixarArquivo(lendoDoc)}
-                disabled={baixando === lendoDoc.id}
-              >
-                {baixando === lendoDoc.id ? 'Baixando…' : `Baixar ${lendoDoc.arquivo_nome}`}
-              </button>
-            )}
-          </div>
-        )}
 
       </main>
+      {midiaAberta && <LeitorMidia doc={midiaAberta} linkExterno={validarLinkExterno(midiaAberta.link_externo)} podeEditar={podeEditar} baixando={baixando === midiaAberta.id} onBaixar={() => baixarArquivo(midiaAberta)} onEditar={() => { const d = midiaAberta; setMidiaAberta(null); iniciarEdicao(d); }} onFechar={() => setMidiaAberta(null)} />}
       {categoriaModal && (
         <ModalCategoria titulo="Categorias" onClose={fecharCategorias}>
           <div className="form-actions" style={{ justifyContent: 'center', gap: 16, flexWrap: 'wrap' }}>
