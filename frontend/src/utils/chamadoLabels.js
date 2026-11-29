@@ -6,7 +6,6 @@ const eventosHistorico = [
   /^Motivo da espera: /,
   /^Prioridade alterada\. Os prazos de SLA originais foram preservados\.$/,
   /^Prioridade alterada de \w+ para \w+\. Prazos de SLA recalculados a partir da abertura do chamado\.$/,
-  /^Chamado reaberto\.$/,
   /^Documentações relacionadas atualizadas\.$/,
   /^Dados do chamado atualizados\.$/,
   /^Encerramento confirmado pelo solicitante\.$/,
